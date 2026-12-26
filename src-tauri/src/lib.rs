@@ -1,8 +1,11 @@
+#[cfg(target_os = "macos")]
+mod stage;
+
 use std::io::Write;
 use std::process::{Command, Stdio};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{Emitter, Manager, PhysicalPosition};
+use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 // A non-activating panel takes keyboard input without making this app the active one,
@@ -17,79 +20,103 @@ tauri_nspanel::tauri_panel! {
     })
 }
 
-fn toggle(app: &tauri::AppHandle) -> tauri::Result<()> {
+// Room around the content for the glass's own shadow; App.css pads the page by the same.
+const MARGIN: f64 = 40.0;
+const WIDTH: f64 = 720.0 + 2.0 * MARGIN;
+
+// The panel as AppKit sees it.
+#[cfg(target_os = "macos")]
+fn on_panel(app: &tauri::AppHandle, run: impl FnOnce(&tauri_nspanel::NSWindow) + Send + 'static) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window("main") else {
         return Ok(());
     };
-    if window.is_visible()? {
-        return window.hide();
-    }
-    show(app)
+    app.run_on_main_thread(move || {
+        if let Ok(panel) = window.ns_window() {
+            run(unsafe { &*panel.cast() });
+        }
+    })
 }
 
-// Top edge 22% down the screen; a chat tall enough to hang below centre is raised to sit centred instead.
-// `follow_cursor`: on the display under the pointer (when showing), else the one it is on (when resizing).
-fn place(window: &tauri::WebviewWindow, height: u32, follow_cursor: bool) -> tauri::Result<()> {
-    let under_cursor = match follow_cursor {
-        true => window.cursor_position().ok().and_then(|p| window.monitor_from_point(p.x, p.y).ok().flatten()),
-        false => None,
-    };
-    let monitor = match under_cursor.or(window.current_monitor()?) {
-        Some(m) => Some(m),
-        None => window.primary_monitor()?,
-    };
-    if let Some(monitor) = monitor {
-        // Monitor position/size and outer_size are all physical pixels, so the
-        // monitor's origin and scale factor are already accounted for.
-        let (pos, size, win) = (monitor.position(), monitor.size(), window.outer_size()?);
-        let top = (size.height as f64 * 0.22) as i32;
-        window.set_position(PhysicalPosition::new(
-            pos.x + (size.width as i32 - win.width as i32) / 2,
-            pos.y + top.min((size.height as i32 - height as i32) / 2),
-        ))?;
-    }
-    Ok(())
+fn toggle(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if is_shown(app)? { hide(app) } else { show(app) }
 }
 
-// The webview reports its content height; size and position change together so the rule above always holds.
+// Main thread only on macOS, where the global shortcut's handler and the commands already run.
+fn is_shown(app: &tauri::AppHandle) -> tauri::Result<bool> {
+    #[cfg(target_os = "macos")]
+    return Ok(app.get_webview_window("main").is_some() && stage::shown());
+    #[cfg(not(target_os = "macos"))]
+    app.get_webview_window("main").map_or(Ok(false), |w| w.is_visible())
+}
+
+fn hide(app: &tauri::AppHandle) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    return on_panel(app, stage::hide);
+    #[cfg(not(target_os = "macos"))]
+    app.get_webview_window("main").map_or(Ok(()), |w| w.hide())
+}
+
+// The bar's top edge sits 22% down the display under the pointer. It stays there however tall the content gets, so the
+// text being typed never moves.
+fn place(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    // on macOS the pointer comes in pixels at the primary display's scale, but displays are looked up in points
+    let unit = match window.primary_monitor()? {
+        Some(primary) if cfg!(target_os = "macos") => primary.scale_factor(),
+        _ => 1.0,
+    };
+    let under_cursor =
+        window.cursor_position().ok().and_then(|p| window.monitor_from_point(p.x / unit, p.y / unit).ok().flatten());
+    let Some(monitor) = under_cursor.or(window.current_monitor()?).or(window.primary_monitor()?) else {
+        return Ok(());
+    };
+    // physical pixels, at the scale of the display being moved to rather than the one being left
+    let (pos, size, scale) = (monitor.position(), monitor.size(), monitor.scale_factor());
+    let x = pos.x as f64 + (size.width as f64 - WIDTH * scale) / 2.0;
+    let y = pos.y as f64 + size.height as f64 * 0.22 - MARGIN * scale;
+    // macOS places windows in points, and tao would convert pixels with the scale of the display being left
+    #[cfg(target_os = "macos")]
+    return window.set_position(tauri::LogicalPosition::new(x / scale, y / scale));
+    #[cfg(not(target_os = "macos"))]
+    window.set_position(tauri::PhysicalPosition::new(x as i32, y as i32))
+}
+
+// Where the glass goes, and how tall the window has to be to hold it, in CSS pixels. Off macOS the page draws its own
+// surface, so only the height matters.
 #[tauri::command]
-fn resize(window: tauri::WebviewWindow, height: f64) -> Result<(), String> {
-    // placed from the requested height: outer_size can still be the old one right after set_size
-    let physical = (height * window.scale_factor().map_err(|e| e.to_string())?) as u32;
-    window
-        .set_size(tauri::LogicalSize::new(720.0, height))
-        .and_then(|_| place(&window, physical, false))
-        .map_err(|e| e.to_string())
+fn layout(app: tauri::AppHandle, shapes: Vec<[f64; 4]>, height: f64) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let done = on_panel(&app, move |panel| stage::layout(panel, shapes, height));
+    #[cfg(not(target_os = "macos"))]
+    let done = {
+        let _ = shapes;
+        app.get_webview_window("main").map_or(Ok(()), |w| w.set_size(tauri::LogicalSize::new(WIDTH, height)))
+    };
+    done.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn hide_window(app: tauri::AppHandle) -> Result<(), String> {
+    hide(&app).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn show_window(app: tauri::AppHandle) -> Result<(), String> {
+    show(&app).map_err(|e| e.to_string())
 }
 
 fn show(app: &tauri::AppHandle) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window("main") else {
         return Ok(());
     };
-    place(&window, window.outer_size()?.height, true)?;
-    // set_focus would activate the app, defeating the non-activating panel.
-    #[cfg(target_os = "macos")]
-    {
-        use tauri_nspanel::ManagerExt;
-        if let Ok(panel) = app.get_webview_panel("main") {
-            // the system fade only plays on the way out: orderFrontRegardless skips it, so the way in is animated here
-            let fade = !window.is_visible()?;
-            if fade {
-                panel.set_alpha_value(0.0);
-            }
-            panel.show_and_make_key();
-            if fade {
-                use tauri_nspanel::objc2_app_kit::{NSAnimatablePropertyContainer, NSAnimationContext};
-                NSAnimationContext::beginGrouping();
-                NSAnimationContext::currentContext().setDuration(0.3);
-                panel.as_panel().animator().setAlphaValue(1.0);
-                NSAnimationContext::endGrouping();
-            }
-            return Ok(());
-        }
+    if !window.is_visible()? {
+        place(&window)?;
+        app.emit("shown", ())?; // plays the page's part of the way in (App.css)
     }
-    window.show()?;
-    window.set_focus()
+    // not set_focus, which would activate the app and defeat the non-activating panel
+    #[cfg(target_os = "macos")]
+    return on_panel(app, stage::show);
+    #[cfg(not(target_os = "macos"))]
+    window.show().and_then(|_| window.set_focus())
 }
 
 // Apps launched from Finder don't inherit the shell's PATH, which is where claude/codex (and node) live.
@@ -483,9 +510,13 @@ fn capture(pointer: Option<(i32, i32)>) -> Result<Vec<u8>, String> {
     Ok(jpeg)
 }
 
-// Captures the screen before the window shows, so the chat is not in its own screenshot.
+// Captures the screen with the window hidden, so the chat is not in its own screenshot.
 fn screenshot(app: &tauri::AppHandle) -> Result<(), String> {
     use base64::Engine;
+    if app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false)) {
+        hide(app).map_err(|e| e.to_string())?;
+        std::thread::sleep(std::time::Duration::from_millis(250)); // outlasts the fade out
+    }
     // Tauri reports the pointer in pixels at the primary display's scale; xcap takes pixels on Windows, points elsewhere.
     let scale = match app.primary_monitor() {
         Ok(Some(primary)) if !cfg!(windows) => primary.scale_factor(),
@@ -522,7 +553,10 @@ fn watch_double_tap(app: tauri::AppHandle) {
             {
                 if let Err(e) = screenshot(&app) {
                     eprintln!("screenshot failed: {e}");
-                    let _ = app.emit("screenshot-failed", e);
+                    let handle = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        let _ = show(&handle).and_then(|_| handle.emit("screenshot-failed", e));
+                    });
                 }
             }
         }
@@ -530,7 +564,8 @@ fn watch_double_tap(app: tauri::AppHandle) {
 }
 
 // The shortcut that toggles the window; the setting in the webview replaces the default one.
-struct ToggleShortcut(std::sync::Mutex<Shortcut>);
+// None while none is registered (another app holds it), so asking for the same one again is a real retry.
+struct ToggleShortcut(std::sync::Mutex<Option<Shortcut>>);
 
 #[tauri::command]
 fn set_shortcut(
@@ -542,15 +577,16 @@ fn set_shortcut(
         .parse()
         .map_err(|e| format!("unusable shortcut {shortcut}: {e}"))?;
     let mut current = current.0.lock().unwrap();
-    if next == *current {
+    if Some(next) == *current {
         return Ok(());
     }
     // New one first, so a failure leaves the old shortcut working.
     app.global_shortcut()
         .register(next)
         .map_err(|e| format!("could not use {shortcut} (held by another app?): {e}"))?;
-    let _ = app.global_shortcut().unregister(*current);
-    *current = next;
+    if let Some(old) = current.replace(next) {
+        let _ = app.global_shortcut().unregister(old);
+    }
     Ok(())
 }
 
@@ -691,7 +727,7 @@ pub fn run() {
     let builder = builder.plugin(tauri_nspanel::init());
     builder
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![cli_status, cli_ask, codex_models, set_shortcut, set_double_tap, resize])
+        .invoke_handler(tauri::generate_handler![cli_status, cli_ask, codex_models, set_shortcut, set_double_tap, layout, hide_window, show_window])
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -712,8 +748,8 @@ pub fn run() {
                     .ok_or("main window missing")?
                     .to_panel::<Overlay>()?;
                 panel.add_style_mask(StyleMask::empty().nonactivating_panel().into())?;
-                // the system's own quick fade, played on every show and hide
-                panel.as_panel().setAnimationBehavior(tauri_nspanel::objc2_app_kit::NSWindowAnimationBehavior::UtilityWindow);
+                // stage.rs fades it; the system's own fade would play on top
+                panel.as_panel().setAnimationBehavior(tauri_nspanel::objc2_app_kit::NSWindowAnimationBehavior::None);
             }
             // Accessory = no Dock icon, no app menu, not in Cmd+Tab.
             #[cfg(target_os = "macos")]
@@ -742,10 +778,9 @@ pub fn run() {
                 .build(app)?;
             // Literal Control key, not Command.
             let shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyA);
-            if let Err(e) = app.global_shortcut().register(shortcut) {
-                eprintln!("could not register Ctrl+Shift+A (held by another app?): {e}");
-            }
-            app.manage(ToggleShortcut(std::sync::Mutex::new(shortcut)));
+            // the webview asks for its shortcut again once it is up, and shows the error if that fails too
+            let registered = app.global_shortcut().register(shortcut).ok().map(|_| shortcut);
+            app.manage(ToggleShortcut(std::sync::Mutex::new(registered)));
             watch_double_tap(app.handle().clone());
             Ok(())
         })

@@ -6,15 +6,21 @@ It talks to the AI you already pay for: a Claude or ChatGPT subscription, or an 
 
 ## Using it
 
+The bar stays in place, and one card grows down from it for the conversation, the model list, settings and connections. With nothing open, the model and settings buttons sit beside the bar as two round buttons.
+
 - **Show / hide:** Ctrl+Shift+A (literal Control on macOS too). Changeable in settings.
-- **Send:** Enter. Shift+Enter adds a new line.
+- **Back:** Esc goes back one level: from the AI connection to settings, from settings or the model list to the chat, and from the chat it hides the window.
+- **Send:** Enter. Shift+Enter adds a new line. If a question fails, it returns to the message box with its attachments.
+- **New chat:** the button that appears once there is a conversation, or Cmd+N (Ctrl+N on Windows and Linux). It also clears the message box and drops a reply still on its way.
 - **Attach:** the + button, or paste a file or screenshot into the message box.
-- **Model:** the menu on the right of the message box changes the model for the current chat.
-- **Settings:** the last entry in the model menu, or the Astral icon in the menu bar (macOS) or notification area (Windows). The same icon has **Quit Astral**.
+- **Model:** the button to the right of the message box lists the models. Picking one changes it for the current chat.
+- **Settings:** the settings button beside the model menu, or the Astral icon in the menu bar (macOS) or notification area (Windows). The same icon has **Quit Astral**. Cmd+, (Ctrl+, on Windows and Linux) also opens settings.
+
+Answers are shown with their formatting, including tables. Astral follows the system's light or dark appearance. It uses Liquid Glass on macOS 26 and later, a blurred background on older macOS, and a plain one on Windows and Linux.
 
 ## Connecting an AI
 
-On first launch, pick a provider from the menu on the right.
+On first launch the window opens by itself and lists the providers. Pick one: a subscription connects right away, and an API provider asks for its key in the bar.
 
 | Provider | What you need |
 | --- | --- |
@@ -24,7 +30,7 @@ On first launch, pick a provider from the menu on the right.
 | OpenAI API | An API key from [platform.openai.com/api-keys](https://platform.openai.com/api-keys) |
 | Gemini API | An API key from [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
 
-API keys are pasted into the app and checked before they are saved. They are stored unencrypted in the app's local data on your computer.
+Paste the key and press Enter; it is checked before it is saved. Keys are stored unencrypted in the app's local data on your computer. The Claude API accepts image (PNG, JPEG, GIF, WebP) and PDF attachments only.
 
 ### Setting up a subscription
 
@@ -83,7 +89,7 @@ Subscriptions accept image attachments only (PNG, JPEG, GIF, WebP). Each message
 ## Settings
 
 - **Shortcut to show and hide** – click it, then press the new combination. It needs Ctrl, Alt/Option or Cmd/Win in it.
-- **Clear chat when away for** – starts a fresh chat when you come back after the chosen time. Off by default.
+- **Clear chat when away for** – clears the conversation once you have been away for the chosen time. What you have typed or attached stays. Off by default.
 - **Double-tap left Command to attach a screenshot** (Ctrl on Windows and Linux) – press the key twice quickly, from any app: Astral captures the display the pointer is on, opens, and attaches the picture. macOS asks for Screen Recording permission the first time. On Linux it works under X11, not Wayland.
 - **Default model** – the model a new chat starts with.
 - **Effort** – how hard the model thinks before answering. "Provider default" sends nothing; if a model rejects a level, set it back to that.

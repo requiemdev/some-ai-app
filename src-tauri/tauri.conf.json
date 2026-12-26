@@ -14,8 +14,8 @@
     "windows": [
       {
         "label": "main",
-        "width": 720,
-        "height": 64,
+        "width": 800,
+        "height": 136,
         "visible": false,
         "decorations": false,
         "transparent": true,
@@ -23,12 +23,7 @@
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "visibleOnAllWorkspaces": true,
-        "shadow": false,
-        "windowEffects": {
-          "effects": ["hudWindow"],
-          "state": "active",
-          "radius": 32
-        }
+        "shadow": false
       }
     ],
     "security": {

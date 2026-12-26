@@ -54,7 +54,7 @@ export function toOpenAIInput(messages: Message[]) {
 
 const claude = (key: string) => new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true });
 
-// shortcut: only images and PDFs are sent as attachments (the API rejects other types), add text documents when needed
+// shortcut: only images and PDFs are sent as attachments (see `accept` below), add text documents when needed
 export function toClaudeMessages(messages: Message[]): Anthropic.MessageParam[] {
   return turns(messages).map((m) => ({
     role: m.role === "model" ? "assistant" : "user",
@@ -142,6 +142,7 @@ export const providers: Record<string, Provider> = {
   anthropic: {
     label: "Claude API",
     keyHint: "Claude API key",
+    accept: "image/png,image/jpeg,image/gif,image/webp,application/pdf", // the API rejects other types
     efforts: CLAUDE_EFFORTS,
     async listModels(key) {
       const models: Model[] = [];

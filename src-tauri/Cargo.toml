@@ -38,3 +38,7 @@ strip = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2.1", version = "2.1.1" }
+# already built for objc2-app-kit; animations are described in blocks
+block2 = "0.6"
+# already built for objc2-app-kit; the timing curve of those animations
+objc2-quartz-core = "0.3"

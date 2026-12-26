@@ -1,34 +1,57 @@
 :root {
-  /* The native hudWindow material sits behind the webview. If it does not render, set --tint to #1c1c1e. */
-  --tint: rgba(20, 20, 22, 0.35);
-  --label: rgba(255, 255, 255, 0.92);
-  --label-2: rgba(235, 235, 245, 0.68);
-  --fill: rgba(255, 255, 255, 0.09);
-  --fill-hover: rgba(255, 255, 255, 0.16);
-  --separator: rgba(255, 255, 255, 0.14);
-  --link: #6cb4ff;
-  --error: #ff9f97;
+  /* the glass itself is native on macOS (stage.rs); these are what sits on it */
+  --label: rgba(0, 0, 0, 0.88);
+  --label-2: rgba(0, 0, 0, 0.62);
+  --fill: rgba(0, 0, 0, 0.06);
+  --fill-hover: rgba(0, 0, 0, 0.1);
+  --separator: rgba(0, 0, 0, 0.12);
+  --link: #0060d0;
+  --error: #b3150b;
+  --surface: #f4f4f6;
+  --accent: #0a6cff;
+  --chevrons: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23000' stroke-opacity='.6' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 4.5 6 2l2.5 2.5M3.5 7.5 6 10l2.5-2.5'/%3E%3C/svg%3E");
 
-  /* hudWindow is dark in both system appearances, so native menus, scrollbars and carets must be too */
-  color-scheme: dark;
+  /* the same curve and time as RESIZE and `animate` in stage.rs */
+  --ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --resize: 0.45s;
+
+  color-scheme: light dark;
   color: var(--label);
-  font: 15px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  font: 15px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
 }
 
-/* Only macOS has the blur material; elsewhere the 35% tint alone leaves the desktop showing through. */
-:root.no-material {
-  --tint: #1c1c1e;
+@media (prefers-color-scheme: dark) {
+  :root {
+    --label: rgba(255, 255, 255, 0.94);
+    --label-2: rgba(255, 255, 255, 0.68);
+    --fill: rgba(255, 255, 255, 0.09);
+    --fill-hover: rgba(255, 255, 255, 0.15);
+    --separator: rgba(255, 255, 255, 0.13);
+    --link: #7cbcff;
+    --error: #ffa199;
+    --surface: #1e1e21;
+    --chevrons: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23fff' stroke-opacity='.7' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 4.5 6 2l2.5 2.5M3.5 7.5 6 10l2.5-2.5'/%3E%3C/svg%3E");
+  }
 }
 
 @media (prefers-contrast: more) {
   :root {
-    --tint: #000;
+    --label: #000;
+    --label-2: rgba(0, 0, 0, 0.8);
+    --separator: rgba(0, 0, 0, 0.5);
+  }
+}
+
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  :root {
     --label: #fff;
     --label-2: rgba(255, 255, 255, 0.85);
-    --fill: rgba(255, 255, 255, 0.16);
-    --fill-hover: rgba(255, 255, 255, 0.26);
     --separator: rgba(255, 255, 255, 0.5);
   }
+}
+
+* {
+  box-sizing: border-box;
 }
 
 html,
@@ -44,46 +67,387 @@ body {
   user-select: none;
 }
 
-* {
-  box-sizing: border-box;
+[hidden] {
+  display: none !important;
 }
 
 :focus-visible {
-  outline: 2px solid #4da3ff;
-  outline: 2px solid AccentColor;
-  outline-offset: 2px;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* the 40px around the card is room for the glass's shadow. Fixed, so focus can never scroll the page off its glass */
 .app {
+  position: fixed;
+  inset: 0 auto auto 0;
+  width: 800px;
+  padding: 40px;
+  transform-origin: 50% 68px; /* the bar's middle, as `show` in stage.rs */
+}
+
+/* ---------- the surface, where there is no native glass ---------- */
+
+.surface {
+  position: absolute;
+  z-index: -1;
+  border-radius: 28px;
+  background: var(--surface);
+  box-shadow:
+    0 0 0 1px var(--separator),
+    0 8px 24px rgba(0, 0, 0, 0.3);
+}
+
+/* inside the open card, where their outline and shadow would show */
+.open .surface + .surface {
+  box-shadow: none;
+}
+
+/* ---------- bar ---------- */
+
+.row {
+  display: flex;
+  align-items: flex-start;
+  padding: 0 8px;
+  min-height: 56px;
+}
+
+.icon-button {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin: 8px 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--label-2);
+  font: inherit;
+  cursor: default;
+}
+
+/* hover counts only once the pointer has moved since the window came up (App.tsx): WebKit goes on from where it last saw it */
+:where(.pointed) .icon-button:hover,
+.icon-button[aria-expanded="true"] {
+  background-color: var(--fill);
+  color: var(--label);
+}
+
+.icon-button:active {
+  background-color: var(--fill-hover);
+}
+
+/* Idle, each of these two is centred in its own 56px circle, 8px apart; in the open card they close up into the bar. */
+.model-button {
+  margin-left: 32px;
+  transform: translateX(-16px);
+}
+
+.model-button + .icon-button {
+  margin-left: 8px;
+}
+
+.open .model-button {
+  transform: none;
+}
+
+.icon-button.new {
+  margin-right: -24px; /* only ever in the open card, beside the model button's settled place */
+}
+
+.input,
+.title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 15px 8px;
+  color: inherit;
+  font: inherit;
+  font-size: 20px;
+  line-height: 26px;
+}
+
+.title {
+  font-weight: 500;
+}
+
+.input {
+  max-height: 212px;
+  /* a border rather than padding, which would scroll and let a long draft run into the card's edge */
+  border: 0 solid transparent;
+  border-width: 15px 0;
+  padding-block: 0;
+  outline: 0; /* the only field, focused whenever it shows: the caret is its focus indicator, as in Spotlight */
+  background: transparent;
+  resize: none;
+  overflow-y: auto;
+  scrollbar-width: none;
+  cursor: text;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.input::placeholder {
+  color: var(--label-2);
+}
+
+.icon-button + .input,
+.icon-button + .title {
+  padding-left: 6px;
+}
+
+.row > .title:first-child,
+.row > .input:first-child {
+  padding-left: 14px;
+}
+
+.chips,
+.message-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chips {
+  max-height: 110px; /* three rows, then it scrolls: the bar must leave room for the chat */
+  overflow-y: auto;
+  padding: 0 16px 14px;
+}
+
+.chip {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 14px;
+  background: var(--fill);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.chip-name {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip-remove {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: 0 -8px 0 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--label-2);
+}
+
+:where(.pointed) .chip-remove:hover {
+  background: var(--fill-hover);
+  color: var(--label);
+}
+
+/* ---------- body ---------- */
+
+/* Its height is set by glass.ts, and with its width follows the glass. The fade hides the content's own edge, so the two
+   being a frame apart cannot show. */
+.body {
+  position: relative;
+  width: 592px; /* the idle bar's */
+  border-radius: 0 0 28px 28px; /* the card's, or a scrollbar at its end would stick out of the corner */
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(#000 calc(100% - 12px), transparent);
+  mask-image: linear-gradient(#000 calc(100% - 12px), transparent);
+}
+
+/* stays under the bar while the content scrolls past it */
+.body::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset: 0 16px auto;
+  height: 1px;
+  background: var(--separator);
+}
+
+.open .body {
+  width: 720px;
+}
+
+/* full width throughout, so nothing rewraps as the card narrows */
+.content {
+  width: 720px;
+  max-height: var(--room);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--fill-hover) transparent;
+  overscroll-behavior: contain;
+}
+
+.ghost {
+  position: absolute;
+  inset: 0 auto auto 0;
+  pointer-events: none;
+}
+
+.ghost * {
+  animation: none !important; /* it is leaving: nothing in it arrives */
+}
+
+.view {
+  margin: 0 16px;
+  padding-bottom: 12px; /* clear of the fade */
+}
+
+/* ---------- rows: models, connections, settings ---------- */
+
+.list {
   display: flex;
   flex-direction: column;
-  min-height: 64px;
-  /* same radius as the native effect: clips content to the pill and panel corners */
-  border-radius: 32px;
+  margin: 0 8px;
+  padding: 8px 0 12px;
+}
+
+/* 20px corners, 8px in from the card's 28px ones: concentric */
+.option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 20px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+:where(.pointed) .option:hover,
+.option.picked {
+  background: var(--fill);
+}
+
+.option:focus {
+  outline: 0; /* the accent fill is the focus indicator, as in a native list */
+  background: var(--accent);
+  color: #fff;
+}
+
+.option-name {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
-  background: var(--tint);
-  /* inset, so nothing is drawn outside the window; the window has no native shadow to define its edge */
-  box-shadow: inset 0 0 0 1px var(--separator);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.option-note {
+  color: var(--label-2);
+  font-size: 13px;
+}
+
+.option:focus .option-note {
+  color: inherit;
+}
+
+.note {
+  margin: 0;
+  padding: 2px 22px 16px;
+  color: var(--label-2);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.note-error {
+  color: var(--error);
+}
+
+.setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 44px;
+  padding: 0 6px;
+}
+
+.setting + .setting {
+  border-top: 1px solid var(--separator);
+}
+
+.view > .note {
+  padding: 8px 6px 16px;
+}
+
+.control {
+  height: 30px;
+  max-width: 260px;
+  padding: 0 28px 0 12px;
+  border: 0;
+  border-radius: 15px;
+  appearance: none;
+  -webkit-appearance: none;
+  field-sizing: content;
+  background: var(--fill) var(--chevrons) no-repeat right 9px center / 12px;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  text-overflow: ellipsis;
+}
+
+:where(.pointed) .control:hover {
+  background-color: var(--fill-hover);
+}
+
+.control-plain {
+  padding: 0 12px;
+  background-image: none;
+}
+
+.control option {
+  /* WebView2 draws the list itself; macOS uses a native menu and ignores this */
+  background-color: var(--surface);
+}
+
+input[type="checkbox"] {
+  accent-color: var(--accent);
 }
 
 /* ---------- conversation ---------- */
 
 .messages {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 20px 24px 8px;
-  border-bottom: 1px solid var(--separator);
-  scrollbar-width: thin;
-  scrollbar-color: var(--fill-hover) transparent;
+  padding: 16px 6px 20px;
   cursor: auto;
   -webkit-user-select: text;
   user-select: text;
 }
 
 .message {
-  margin-bottom: 12px;
+  position: relative; /* holds its .sr-only label, which would otherwise not scroll with it */
+  margin-bottom: 8px;
   overflow-wrap: anywhere;
+}
+
+.message:last-child {
+  margin-bottom: 0;
 }
 
 .message-text {
@@ -91,37 +455,31 @@ body {
   white-space: pre-wrap;
 }
 
-/* the question is the heading of its turn; a hairline separates turns */
+/* the question heads its answer; a hairline separates the turns */
 .message-user {
   font-weight: 600;
 }
 
 .message + .message-user {
-  margin-top: 20px;
+  margin-top: 16px;
   padding-top: 16px;
   border-top: 1px solid var(--separator);
 }
 
 .message-error {
-  padding: 8px 12px;
-  border-radius: 10px;
-  background: rgba(255, 69, 58, 0.16);
+  padding: 8px 14px;
+  border-radius: 14px;
+  background: rgba(255, 69, 58, 0.14);
   color: var(--error);
 }
 
-.message-thinking {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--label-2);
+.message-files {
+  margin-top: 8px;
 }
 
-.message-thinking::before {
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: currentColor;
+.message-thinking {
+  width: fit-content;
+  color: var(--label-2);
 }
 
 /* markdown */
@@ -174,14 +532,14 @@ body {
 
 .message-model code {
   padding: 1px 5px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: var(--fill);
   font: 13px/1.5 ui-monospace, "SF Mono", Menlo, monospace;
 }
 
 .message-model pre {
   padding: 12px 14px;
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--fill);
   overflow-x: auto;
   overflow-wrap: normal;
@@ -209,7 +567,7 @@ body {
   max-width: 100%;
 }
 
-/* block + auto overflow: a wide table scrolls inside itself instead of widening the panel */
+/* block + auto overflow: a wide table scrolls inside itself instead of widening the card */
 .message-model table {
   display: block;
   max-width: 100%;
@@ -219,8 +577,8 @@ body {
 }
 
 .message-model :is(th, td) {
-  padding: 5px 10px;
-  border: 1px solid var(--separator);
+  padding: 6px 12px 6px 0;
+  border-bottom: 1px solid var(--separator);
   text-align: left;
 }
 
@@ -228,215 +586,49 @@ body {
   font-weight: 600;
 }
 
-/* ---------- attachments ---------- */
-
-.message-files,
-.attachments {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.attachments {
-  padding: 12px 20px 0;
-}
-
-.message-files {
-  margin-top: 8px;
-}
-
-.chip,
-.message-files li {
-  display: flex;
-  align-items: center;
-  max-width: 100%;
-  border-radius: 14px;
-  background: var(--fill);
-  font-size: 13px;
-  font-weight: 400;
-  line-height: 1.2;
-}
-
-.chip {
-  height: 28px;
-  padding-left: 12px;
-}
-
-.message-files li {
-  padding: 4px 10px;
-}
-
-.chip-name {
-  max-width: 220px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* ---------- settings ---------- */
-
-.setting {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 12px 0 20px;
-}
-
-.setting-divider {
-  margin: 12px 0 0;
-  border: 0;
-  border-top: 1px solid var(--separator);
-}
-
-/* a button with the selects' shape, minus their chevron */
-.shortcut {
-  padding-right: 14px;
-  background-image: none;
-}
-
-.setting :disabled,
-.attach-button:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
-/* ---------- input row ---------- */
-
-/* 12px padding + 40px controls = 64px, and a 20px control radius is concentric with the 32px window corner */
-.input-row {
-  display: flex;
-  flex-shrink: 0;
-  align-items: flex-end;
-  gap: 12px;
-  min-height: 64px;
-  padding: 12px;
-}
-
-.input {
-  flex: 1;
-  min-width: 0;
-  max-height: 200px;
-  padding: 7px 8px;
-  border: 0;
-  outline: 0; /* the only text field, focused whenever the window is shown: the caret is the focus indicator, as in Spotlight */
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 20px;
-  line-height: 26px;
-  resize: none;
-  overflow-y: auto;
-  scrollbar-width: thin;
-  cursor: text;
-  -webkit-user-select: text;
-  user-select: text;
-}
-
-.input::placeholder {
-  color: var(--label-2);
-}
-
-.key-input {
-  height: 40px;
-  padding: 0 12px;
-}
-
-.connect-button {
-  border-radius: 20px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.connect-button:hover,
-.connect-button:focus-visible {
-  background-color: var(--fill);
-}
-
-.attach-button,
-.chip-remove,
-.model-select {
-  flex-shrink: 0;
-  border: 0;
-  background-color: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-
-.attach-button,
-.chip-remove {
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border-radius: 50%;
-}
-
-.attach-button {
-  width: 40px;
-  height: 40px;
-}
-
-.chip-remove {
-  width: 28px;
-  height: 28px;
-  margin-left: 2px;
-  color: var(--label-2);
-}
-
-.model-select {
-  height: 40px;
-  max-width: 200px;
-  padding: 0 32px 0 14px;
-  border-radius: 20px;
-  appearance: none;
-  -webkit-appearance: none;
-  field-sizing: content; /* hug the selected model name where supported; otherwise the widest option sets the width */
-  text-overflow: ellipsis;
-  background: no-repeat right 12px center / 12px
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23ebebf5' stroke-opacity='.75' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
-}
-
-/* WebView2 draws the option list itself: without this it is white under the inherited light text. macOS uses a native menu and ignores it. */
-.model-select option {
-  background-color: #1c1c1e;
-  color: #fff;
-}
-
-.attach-button:hover,
-.chip-remove:hover,
-.model-select:hover {
-  background-color: var(--fill);
-}
-
-.attach-button:active,
-.chip-remove:active,
-.model-select:active {
-  background-color: var(--fill-hover);
-}
-
-.chip-remove:hover {
-  color: var(--label);
-}
-
 /* ---------- motion ---------- */
 
 @media (prefers-reduced-motion: no-preference) {
-  .attach-button,
+  .body {
+    transition: var(--resize) var(--ease);
+    transition-property: width, height;
+  }
+
+  .surface {
+    transition: var(--resize) var(--ease);
+    transition-property: left, top, width, height;
+  }
+
+  .icon-button,
   .chip-remove,
-  .model-select {
+  .control {
     transition: background-color 0.12s;
   }
 
-  /* opacity only: a transform or height animation would fight the native window resize */
-  .message {
-    animation: appear 0.18s ease-out;
+  .model-button {
+    transition:
+      transform var(--resize) var(--ease),
+      background-color 0.12s;
   }
 
-  .message-thinking::before {
-    animation: pulse 1.2s ease-in-out infinite;
+  /* what is new fades in just behind the glass that opens for it */
+  .message,
+  .view,
+  .list,
+  .chip,
+  .title,
+  .icon-button.new {
+    animation: appear 0.3s 0.06s ease-out backwards;
+  }
+
+  .message-thinking {
+    background: linear-gradient(100deg, var(--label-2) 40%, var(--label) 50%, var(--label-2) 60%) 100% 0 / 300% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation:
+      appear 0.3s 0.06s ease-out backwards,
+      shimmer 1.8s linear infinite;
   }
 }
 
@@ -446,9 +638,11 @@ body {
   }
 }
 
-@keyframes pulse {
-  50% {
-    opacity: 0.3;
-    transform: scale(0.75);
+@keyframes shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
   }
 }
