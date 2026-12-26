@@ -9,6 +9,10 @@
   --error: #b3150b;
   --surface: #f4f4f6;
   --accent: #0a6cff;
+  --code-keyword: #9b2393;
+  --code-string: #1d6b2c;
+  --code-number: #8a4500;
+  --code-title: #0b57a8;
   --chevrons: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23000' stroke-opacity='.6' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 4.5 6 2l2.5 2.5M3.5 7.5 6 10l2.5-2.5'/%3E%3C/svg%3E");
 
   /* the same curve and time as RESIZE and `animate` in stage.rs */
@@ -30,6 +34,10 @@
     --link: #7cbcff;
     --error: #ffa199;
     --surface: #1e1e21;
+    --code-keyword: #ff8ad0;
+    --code-string: #8fdc8f;
+    --code-number: #f0b56a;
+    --code-title: #8cc8ff;
     --chevrons: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23fff' stroke-opacity='.7' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 4.5 6 2l2.5 2.5M3.5 7.5 6 10l2.5-2.5'/%3E%3C/svg%3E");
   }
 }
@@ -39,6 +47,10 @@
     --label: #000;
     --label-2: rgba(0, 0, 0, 0.8);
     --separator: rgba(0, 0, 0, 0.5);
+    --code-keyword: #7a1a74;
+    --code-string: #0f4f1c;
+    --code-number: #663300;
+    --code-title: #063f80;
   }
 }
 
@@ -47,6 +59,10 @@
     --label: #fff;
     --label-2: rgba(255, 255, 255, 0.85);
     --separator: rgba(255, 255, 255, 0.5);
+    --code-keyword: #ffb0e0;
+    --code-string: #a9eca9;
+    --code-number: #ffcb8a;
+    --code-title: #afd9ff;
   }
 }
 
@@ -164,6 +180,10 @@ body {
   margin-right: -24px; /* only ever in the open card, beside the model button's settled place */
 }
 
+.icon-button.stop {
+  margin-right: 8px;
+}
+
 .input,
 .title {
   flex: 1;
@@ -263,6 +283,36 @@ body {
   color: var(--label);
 }
 
+/* a picture is its own chip, its size fixed so the bar does not jump when it has loaded */
+.chip:has(.chip-image) {
+  position: relative;
+  height: auto;
+  padding: 0;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.chip-image {
+  display: block;
+  width: 96px;
+  height: 60px;
+  object-fit: cover;
+}
+
+/* over any picture, so it brings its own contrast */
+.chip-image + .chip-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  margin: 0;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+}
+
+:where(.pointed) .chip-image + .chip-remove:hover {
+  background: rgba(0, 0, 0, 0.8);
+}
+
 /* ---------- body ---------- */
 
 /* Its height is set by glass.ts, and with its width follows the glass. The fade hides the content's own edge, so the two
@@ -351,6 +401,15 @@ body {
   color: #fff;
 }
 
+/* with the focus in the list, Return is for the row that has it, no longer for the first */
+.menu:focus-within .picked:not(:focus) {
+  background: none;
+}
+
+.menu:focus-within .option-hint {
+  visibility: hidden;
+}
+
 .option-name {
   flex: 1;
   min-width: 0;
@@ -427,6 +486,109 @@ body {
   background-color: var(--surface);
 }
 
+.servers {
+  margin: 0;
+  padding: 0 0 8px;
+  list-style: none;
+}
+
+.server {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 60px;
+  margin: 0 8px;
+  padding: 0 6px;
+}
+
+.server + .server {
+  border-top: 1px solid var(--separator);
+}
+
+.list > .note {
+  padding-inline: 14px;
+}
+
+.server-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.server-name,
+.server-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.server-note {
+  color: var(--label-2);
+  font-size: 13px;
+}
+
+.server .control {
+  flex-shrink: 0;
+}
+
+.control[aria-disabled="true"] {
+  opacity: 0.45;
+}
+
+.field-label {
+  display: block;
+  padding: 12px 6px 0;
+}
+
+.field-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  padding-right: 6px;
+}
+
+.field-row > .field-label {
+  flex: 1;
+}
+
+.field-row > .control {
+  height: 40px; /* the field's */
+}
+
+.suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 6px 0;
+}
+
+.field {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 15px;
+  background: var(--fill);
+  box-shadow: inset 0 0 0 1px var(--separator);
+  color: inherit;
+  font: inherit;
+  resize: none;
+  scrollbar-width: thin;
+  cursor: text;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.buttons {
+  display: flex;
+  gap: 8px;
+  padding: 0 6px 4px;
+}
+
+.buttons > :last-child {
+  margin-left: auto;
+}
+
 input[type="checkbox"] {
   accent-color: var(--accent);
 }
@@ -477,6 +639,32 @@ input[type="checkbox"] {
   margin-top: 8px;
 }
 
+.message-actions {
+  display: flex;
+  gap: 4px;
+  margin: 0 0 0 -8px; /* their text lines up with the answer's */
+  cursor: default;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.message-actions button,
+.code-head button {
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--label-2);
+  font: inherit;
+  font-size: 13px;
+}
+
+:where(.pointed) :is(.message-actions, .code-head) button:hover {
+  background: var(--fill-hover);
+  color: var(--label);
+}
+
 .message-thinking {
   width: fit-content;
   color: var(--label-2);
@@ -492,7 +680,7 @@ input[type="checkbox"] {
   margin-bottom: 0;
 }
 
-.message-model :is(p, ul, ol, pre, blockquote, table) {
+.message-model :is(p, ul, ol, blockquote, table) {
   margin: 0 0 10px;
 }
 
@@ -537,10 +725,28 @@ input[type="checkbox"] {
   font: 13px/1.5 ui-monospace, "SF Mono", Menlo, monospace;
 }
 
-.message-model pre {
-  padding: 12px 14px;
+.code {
+  margin: 0 0 10px;
   border-radius: 12px;
   background: var(--fill);
+}
+
+/* above the code, so it neither covers a long line nor scrolls away with it */
+.code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 6px 0 14px;
+  color: var(--label-2);
+  font-size: 13px;
+  cursor: default;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.message-model pre {
+  margin: 0;
+  padding: 4px 14px 12px;
   overflow-x: auto;
   overflow-wrap: normal;
   scrollbar-width: thin;
@@ -549,6 +755,35 @@ input[type="checkbox"] {
 .message-model pre code {
   padding: 0;
   background: none;
+}
+
+:is(.hljs-keyword, .hljs-name, .hljs-selector-tag, .hljs-section) {
+  color: var(--code-keyword);
+}
+
+:is(.hljs-string, .hljs-regexp, .hljs-addition) {
+  color: var(--code-string);
+}
+
+:is(.hljs-number, .hljs-literal, .hljs-attr, .hljs-attribute, .hljs-variable, .hljs-template-variable, .hljs-symbol, .hljs-bullet) {
+  color: var(--code-number);
+}
+
+:is(.hljs-title, .hljs-type, .hljs-built_in, .hljs-selector-class, .hljs-selector-id, .hljs-selector-pseudo) {
+  color: var(--code-title);
+}
+
+:is(.hljs-comment, .hljs-quote, .hljs-meta) {
+  color: var(--label-2);
+}
+
+.hljs-deletion {
+  color: var(--error);
+}
+
+/* the code inside a template string */
+.hljs-subst {
+  color: var(--label);
 }
 
 .message-model blockquote {
@@ -617,7 +852,7 @@ input[type="checkbox"] {
   .list,
   .chip,
   .title,
-  .icon-button.new {
+  .icon-button:is(.new, .stop) {
     animation: appear 0.3s 0.06s ease-out backwards;
   }
 

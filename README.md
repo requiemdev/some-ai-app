@@ -9,14 +9,31 @@ It talks to the AI you already pay for: a Claude or ChatGPT subscription, or an 
 The bar stays in place, and one card grows down from it for the conversation, the model list, settings and connections. With nothing open, the model and settings buttons sit beside the bar as two round buttons.
 
 - **Show / hide:** Ctrl+Shift+A (literal Control on macOS too). Changeable in settings.
-- **Back:** Esc goes back one level: from the AI connection to settings, from settings or the model list to the chat, and from the chat it hides the window.
+- **Back:** Esc goes back one level: from an action to the list of actions, from there or the AI connection to settings, from settings or the model list to the chat, and from the chat it hides the window. The dev servers go back to where you opened them from. While the commands are listed, it clears the message box first.
 - **Send:** Enter. Shift+Enter adds a new line. If a question fails, it returns to the message box with its attachments.
-- **New chat:** the button that appears once there is a conversation, or Cmd+N (Ctrl+N on Windows and Linux). It also clears the message box and drops a reply still on its way.
+- **Actions:** saved prompts such as Fix grammar or Summarize. Type / to list them and keep typing to filter; Enter runs the first one, and the arrow keys reach the others. An action works on what is attached; with nothing attached, its prompt goes into the message box for you to add the text. The same list has your [dev servers](#dev-servers). A message that starts with / but matches nothing in it is sent as it is, and so is pasted text.
+- **Stop:** the button that appears while an answer is being written, or Cmd+. (Ctrl+. on Windows and Linux). What has arrived stays as the answer; if nothing has, the question returns to the message box.
+- **New chat:** the button that appears once there is a conversation, or Cmd+N (Ctrl+N on Windows and Linux). It also clears the message box and stops a reply still on its way.
 - **Attach:** the + button, or paste a file or screenshot into the message box.
+- **Copy:** under each answer. It puts the answer on the clipboard as Markdown. Each block of code has its own Copy, for the code alone.
 - **Model:** the button to the right of the message box lists the models. Picking one changes it for the current chat.
 - **Settings:** the settings button beside the model menu, or the Astral icon in the menu bar (macOS) or notification area (Windows). The same icon has **Quit Astral**. Cmd+, (Ctrl+, on Windows and Linux) also opens settings.
 
-Answers are shown with their formatting, including tables. Astral follows the system's light or dark appearance. It uses Liquid Glass on macOS 26 and later, a blurred background on older macOS, and a plain one on Windows and Linux.
+Answers appear as they are written, except with a ChatGPT subscription, where the CLI hands over the whole answer at the end. They are shown with their formatting, including tables and coloured code. Astral follows the system's light or dark appearance. It uses Liquid Glass on macOS 26 and later, a blurred background on older macOS, and a plain one on Windows and Linux.
+
+## Dev servers
+
+The **Dev servers** panel lists the servers running on this computer, by project and port, to open in the browser or stop. Save a project there, with its folder and the command that runs it, and Astral starts it for you in the Rex terminal, each server in a tab of its own under a session named "Dev servers". To open the panel, type / and pick **Dev servers**, or use settings or the Astral icon's menu.
+
+There are three ways to start a saved server:
+
+- **In the panel:** press **Start**. The row goes from "Starting…" to its port.
+- **By command:** type / and the start of its name, or /start for all of them, and press Enter.
+- **By snippet:** give the server a word of its own, such as `shop`. When that word is all there is in the message box, Enter starts the server. To send the word to the AI instead, pick **Send as a message** below it. A pasted word is always sent.
+
+Starting one that already runs only shows the panel. Stop asks you to press it again. A server goes by its name in Rex, so stop it before you rename or delete it; a new folder or command counts from its next start.
+
+**Show in Rex** brings Rex forward at the server's tab. For that, turn on Remote Control in Rex's settings, under General, Client Info. Without Rex you can still open and stop what is running.
 
 ## Connecting an AI
 
@@ -93,6 +110,8 @@ Subscriptions accept image attachments only (PNG, JPEG, GIF, WebP). Each message
 - **Double-tap left Command to attach a screenshot** (Ctrl on Windows and Linux) – press the key twice quickly, from any app: Astral captures the display the pointer is on, opens, and attaches the picture. macOS asks for Screen Recording permission the first time. On Linux it works under X11, not Wayland.
 - **Default model** – the model a new chat starts with.
 - **Effort** – how hard the model thinks before answering. "Provider default" sends nothing; if a model rejects a level, set it back to that.
+- **Actions** – add, change or delete the saved prompts. Edits you leave without saving are kept with their action until you quit Astral. "Restore defaults" brings back the built-in actions you deleted and changes nothing else; to reset one you edited, delete it first.
+- **Dev servers** – the panel described [above](#dev-servers). Unsaved edits are kept as for actions.
 - **AI connection** – switch provider or replace a key. The current connection stays until the new one checks out.
 
 ## Development
@@ -110,7 +129,7 @@ Tests for the Rust side:
 ```sh
 cd src-tauri
 cargo test                 # unit tests
-cargo test -- --ignored    # live test; needs both CLIs installed and signed in
+cargo test -- --ignored    # live tests; each says above it what it needs
 ```
 
 Windows installers are built by the **Windows build** GitHub Actions workflow, which is run manually and uploads the `.exe` and `.msi` as a run artifact and a draft release.

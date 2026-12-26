@@ -1,21 +1,31 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import Markdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Attachment, Effort, Message, Model } from "./gemini";
-import { providers } from "./providers";
+import { dataUrl, providers } from "./providers";
 import { MAC, native, startGlass } from "./glass";
+import { filterActions, parseActions } from "./actions";
+import type { Action } from "./actions";
+import ActionSettings, { NEW } from "./ActionSettings";
+import { Answer, CopyButton } from "./Answer";
+import List from "./List";
+import ServerPanel from "./ServerPanel";
+import { parseServers, same, useServers } from "./servers";
+import type { Server } from "./servers";
 import "./App.css";
 
-// what the card shows below the bar; Esc goes back one: connect, settings, chat, hidden
-type View = "chat" | "model" | "settings" | "connect";
+// what the card shows below the bar; Esc goes back one: connect, settings, chat, hidden; action, actions, settings; server, servers, where they were opened from
+type View = "chat" | "model" | "settings" | "connect" | "actions" | "action" | "servers" | "server";
+const inChat = (view: View) => view === "chat" || view === "model"; // the message box is there
+const inSettings = (view: View) => !inChat(view) && view !== "servers" && view !== "server";
 
 const BASE_EFFORTS: Effort[] = ["low", "medium", "high"];
 const EFFORT_LABELS: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
 const NO_MODEL = "There is no model to ask. Check the AI connection in settings.";
+
+// what the message box offers, for "/" or a snippet
+type Command = { id: string; name: string; note?: string; run: () => void };
 
 // localStorage can throw (private mode, blocked site data); never let that break rendering
 const store = {
@@ -56,6 +66,7 @@ const ICONS = {
   model: "M9 3l1.8 4.7L15.5 9.5l-4.7 1.8L9 16l-1.8-4.7L2.5 9.5l4.7-1.8zM16 13v4M14 15h4",
   settings: "M3 6h7M14 6h3M3 14h3M10 14h7M12 4a2 2 0 1 1 0 4 2 2 0 0 1 0-4M8 12a2 2 0 1 1 0 4 2 2 0 0 1 0-4",
   remove: "M7 7l6 6M13 7l-6 6",
+  stop: "M7 5.5h6A1.5 1.5 0 0 1 14.5 7v6a1.5 1.5 0 0 1-1.5 1.5H7A1.5 1.5 0 0 1 5.5 13V7A1.5 1.5 0 0 1 7 5.5",
 };
 
 const Icon = ({ name }: { name: keyof typeof ICONS }) => (
@@ -64,42 +75,22 @@ const Icon = ({ name }: { name: keyof typeof ICONS }) => (
   </svg>
 );
 
-type Option = { id: string; name: string; note?: string; selected: boolean; picked?: boolean };
+// memo: a screenshot is megabytes of base64, too much to rebuild and compare on every key typed
+const Preview = memo(({ file }: { file: Attachment }) =>
+  file.mimeType.startsWith("image/") ? (
+    <img className="chip-image" src={dataUrl(file)} alt={file.name} title={file.name} draggable={false} />
+  ) : (
+    <span className="chip-name">{file.name}</span>
+  ),
+);
 
-// rows the arrow keys walk through, as in Spotlight's results
-function List({ label, options, onPick }: { label: string; options: Option[]; onPick: (id: string) => void }) {
-  const start = Math.max(0, options.findIndex((o) => o.selected));
-  return (
-    <div
-      className="list"
-      role="listbox"
-      aria-label={label}
-      onKeyDown={(e) => {
-        const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-        if (!step) return;
-        e.preventDefault();
-        const rows = [...e.currentTarget.children] as HTMLElement[];
-        rows[(rows.indexOf(document.activeElement as HTMLElement) + step + rows.length) % rows.length]?.focus();
-      }}
-    >
-      {options.map((o, i) => (
-        <button
-          key={o.id}
-          type="button"
-          role="option"
-          className={o.picked ? "option picked" : "option"}
-          aria-selected={o.selected}
-          data-focus={i === start || undefined}
-          onClick={() => onPick(o.id)}
-        >
-          <span className="option-name">{o.name}</span>
-          {o.note && <span className="option-note">{o.note}</span>}
-          {o.selected && <span aria-hidden="true">✓</span>}
-        </button>
-      ))}
-    </div>
-  );
-}
+// under a finished answer
+const AnswerActions = ({ text, onError }: { text: string; onError: (e: unknown) => void }) => (
+  // the message box keeps the caret
+  <div className="message-actions" onMouseDown={(e) => e.preventDefault()}>
+    <CopyButton text={text} onError={onError} />
+  </div>
+);
 
 function App() {
   // installs from before onboarding only stored a Gemini key
@@ -114,17 +105,42 @@ function App() {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [partial, setPartial] = useState(""); // the reply as far as it has been written
   const active = providers[provider]; // undefined until onboarding is done
   const [view, setView] = useState<View>(active ? "chat" : "connect");
   const [keyFor, setKeyFor] = useState(""); // the provider whose key is being entered
   const [key, setKey] = useState("");
   const [connecting, setConnecting] = useState(""); // the provider being checked
-  const [notice, setNotice] = useState(""); // what went wrong in settings or while connecting
+  const [notice, setNotice] = useState(""); // what went wrong in settings, with the dev servers or while connecting
   // the format the Rust side parses: modifiers, then a KeyboardEvent.code
   const [shortcut, setShortcut] = useState(() => store.get("shortcut") || "Ctrl+Shift+KeyA");
   const [recording, setRecording] = useState(false);
   const [clearAfter, setClearAfter] = useState(() => store.get("clearAfter")); // minutes; "" is never
   const [doubleTap, setDoubleTap] = useState(() => store.get("doubleTap")); // "off", or "" for on
+  const [actions, setActions] = useState(() => parseActions(store.get("actions")));
+  const [editing, setEditing] = useState(""); // the action in the editor, or last in it
+  const [servers, setServers] = useState(() => parseServers(store.get("servers")));
+  const [server, setServer] = useState(""); // as `editing`, for the dev servers
+  const [serversFrom, setServersFrom] = useState<View>("chat"); // where the panel goes back to
+  const [literal, setLiteral] = useState(false); // the field's "/" or snippet came with pasted text, or is to be sent: no command
+
+  // The commands stand in for the conversation while a "/" picks one, or while a snippet is all there is in the field.
+  // A "/" text that fits none, such as a path, is an ordinary message.
+  const startCommand = (s: Server): Command => ({ id: `start:${s.id}`, name: `Start ${s.name}`, note: "Dev server", run: () => startServer(s) });
+  const offer = (): Command[] => {
+    if (literal) return [];
+    if (input.startsWith("/")) {
+      const query = input.slice(1);
+      const own = actions.map((a) => ({ id: a.id, name: a.name, run: () => run(a) }));
+      const dev = [{ id: "dev-servers", name: "Dev servers", run: () => openServers("chat", true) }, ...servers.map(startCommand)];
+      return [...filterActions<Command>(own, query), ...filterActions<Command>(dev, query)];
+    }
+    const named = input.trim() && servers.find((s) => same(s.snippet ?? "", input));
+    return named ? [startCommand(named), { id: "send", name: "Send as a message", run: sendLiteral }] : [];
+  };
+  const offered = offer();
+  const menu = view === "chat" && offered.length > 0;
+  const shown = menu ? "menu" : view;
 
   const rootRef = useRef<HTMLElement>(null);
   const glass = useRef<ReturnType<typeof startGlass>>(undefined);
@@ -135,17 +151,18 @@ function App() {
   // The native file picker takes focus from the window; that must not count as clicking outside.
   const picking = useRef(false);
   const request = useRef(0); // a reply to any but the latest is dropped
+  const abort = useRef<AbortController>(undefined); // of the latest request
   const pointer = useRef(""); // where it was last seen on the screen
   const scrolled = useRef(0); // where the chat was left, for coming back to it
   // for what finishes later, when any of these may have changed
-  const now = useRef({ view, provider, messages });
-  now.current = { view, provider, messages };
+  const now = useRef({ view, shown, provider, messages });
+  now.current = { view, shown, provider, messages };
 
-  const showError = (e: unknown) => {
+  const showError = useCallback((e: unknown) => {
     const text = errorText(e);
-    if (now.current.view === "settings" || now.current.view === "connect") setNotice(text);
+    if (!inChat(now.current.view)) setNotice(text);
     else setMessages((m) => [...m.filter((old) => old.role !== "error" || old.text !== text), { role: "error", text }]);
-  };
+  }, []);
 
   const hide = () => native("hide_window").catch(console.error);
   const focusView = () => rootRef.current?.querySelector<HTMLElement>("[data-focus]")?.focus();
@@ -164,23 +181,54 @@ function App() {
     ghost.animate({ opacity: [1, 0] }, { duration: 160, easing: "ease-out" }).onfinish = () => ghost.remove();
   }
 
+  const keepPlace = () => {
+    if (now.current.shown === "chat") scrolled.current = contentRef.current!.scrollTop;
+  };
+
   function show(next: View) {
     if (next !== now.current.view) fadeOut();
-    if (now.current.view === "chat") scrolled.current = contentRef.current!.scrollTop;
+    keepPlace();
     setView(next);
     setKeyFor("");
     setKey("");
     setNotice("");
   }
 
+  const live = useServers(servers, view === "servers", () => setNotice(""), showError);
+
+  function openServers(from: View, clear = false) {
+    if (clear) setInput("");
+    setServersFrom(from);
+    setServer("");
+    show("servers");
+  }
+
+  function startServer(server: Server) {
+    openServers("chat", true);
+    live.start(server);
+  }
+
   // what a new chat starts with: the default, or the first where that is unset or no longer offered
   const startModel = () => (models.find((m) => m.name === defaultModel) ?? models[0])?.name ?? model;
+
+  // a reply still on its way belongs to the chat being left
+  function dropReply() {
+    request.current++;
+    abort.current?.abort();
+    setBusy(false);
+    setPartial("");
+  }
+
+  // what was written of the reply stays, or without any the question returns to the field: see `send`
+  function stop() {
+    abort.current?.abort();
+    textRef.current?.focus();
+  }
 
   // the providers are sent the whole chat each time, so dropping the messages is the whole context
   function newChat() {
     if (view === "chat") fadeOut();
-    request.current++; // a reply still on its way belongs to the chat being left
-    setBusy(false);
+    dropReply();
     setMessages([]);
     setAttachments([]);
     setInput("");
@@ -206,8 +254,8 @@ function App() {
   });
 
   useLayoutEffect(() => {
-    contentRef.current!.scrollTop = view === "chat" ? scrolled.current : 0;
-  }, [view]);
+    contentRef.current!.scrollTop = shown === "chat" ? scrolled.current : 0;
+  }, [shown, menu && input]); // each new filter starts at its first match
 
   useEffect(() => {
     focusView();
@@ -226,7 +274,7 @@ function App() {
       listen("shown", () => {
         rootRef.current?.classList.remove("pointed");
         if (still()) return;
-        rootRef.current?.animate([{ transform: "scale(0.96)" }, {}], { duration: 200, easing: "cubic-bezier(0.32, 0.72, 0, 1)" });
+        rootRef.current?.animate([{ transform: "scale(0.96)" }, {}], { duration: 400, easing: "cubic-bezier(0.32, 0.72, 0, 1)" }); // OPEN in stage.rs
       }),
     ];
     window.addEventListener("focus", focusView);
@@ -241,12 +289,16 @@ function App() {
       if (e.isComposing || e.keyCode === 229) return; // Esc during IME composition cancels the composition
       const command = MAC ? e.metaKey : e.ctrlKey;
       if (e.key === "Escape") {
-        if (view === "connect" && active) show("settings");
-        else if (view === "connect" && keyFor) show("connect");
-        else if (view === "settings" || view === "model") show("chat");
+        if (view === "connect" && !active) keyFor ? show("connect") : hide();
+        else if (view !== "chat") show(back);
+        else if (menu) {
+          setInput("");
+          textRef.current?.focus();
+        }
         else hide();
       } else if (command && e.key === "," && active) show("settings");
       else if (command && e.key === "n" && active) newChat();
+      else if (command && e.key === "." && busy) stop();
       else return;
       e.preventDefault(); // handled: otherwise WebKit passes it on to AppKit, which beeps at a key nothing took
     };
@@ -271,6 +323,7 @@ function App() {
     if (!active) return;
     const unlisten = [
       listen("open-settings", () => show("settings")),
+      listen("open-servers", () => openServers("chat")),
       listen<string>("screenshot", ({ payload: data }) => {
         show("chat");
         setAttachments((a) => [...a, { name: "Screenshot.jpg", mimeType: "image/jpeg", data }]);
@@ -325,16 +378,25 @@ function App() {
     if (view === "model" || view === "settings") loadModels();
   }, [view]);
 
-  // the question goes to the top, so its answer is read from the start
+  // The question goes to the top, so its answer is read from the start. Until the answer is long enough for that, it goes
+  // as far as it can and rises with each update; once there, or once the reader scrolls, the place is left alone.
   const seen = useRef(messages);
+  const rising = useRef(false);
   useEffect(() => {
-    if (view !== "chat" || seen.current === messages) return; // coming back to a chat with nothing new keeps its place
+    if (shown !== "chat") return;
+    const role = messages[messages.length - 1]?.role;
+    // a finished reply was read as it came; coming back to a chat with nothing new keeps its place
+    if (seen.current !== messages && role !== "model") rising.current = true;
     seen.current = messages;
-    const questions = contentRef.current?.querySelectorAll<HTMLElement>(".message-user");
-    const last = questions?.[questions.length - 1];
+    if (!rising.current) return;
+    const content = contentRef.current!;
+    const questions = content.querySelectorAll<HTMLElement>(".message-user");
+    const last = questions[questions.length - 1];
     const top = last && questions.length > 1 ? last.offsetTop + 1 : 0; // past its own hairline, which would double the bar's
-    contentRef.current?.scrollTo({ top: messages[messages.length - 1]?.role === "error" ? contentRef.current.scrollHeight : top, behavior: still() ? "auto" : "smooth" });
-  }, [messages, view]);
+    content.scrollTo({ top: role === "error" ? content.scrollHeight : top, behavior: still() ? "auto" : "smooth" });
+    rising.current = role !== "error" && top > content.scrollHeight - content.clientHeight;
+  }, [messages, partial, shown]);
+  const stopRising = () => (rising.current = false);
 
   // Safari/WKWebView fires the Enter that commits an IME composition with isComposing false but keyCode 229
   const isSubmit = (e: React.KeyboardEvent) =>
@@ -366,8 +428,7 @@ function App() {
       const fits = (files?: Attachment[]) => !files?.some((a) => !takes(id, a.mimeType));
       if (now.current.messages.every((m) => fits(m.attachments))) setMessages((m) => m.filter((one) => one.role !== "error"));
       else {
-        request.current++; // with the reply still on its way to it
-        setBusy(false);
+        dropReply();
         setMessages([]);
       }
       setAttachments((files) => files.filter((a) => takes(id, a.mimeType)));
@@ -409,31 +470,62 @@ function App() {
     setAttachments((a) => [...a, ...added.flat()]);
   }
 
-  async function send() {
-    const text = input.trim();
+  async function send(prompt = input, action?: string) {
+    const text = prompt.trim();
     if (busy || (!text && !attachments.length)) return;
     if (!model) return showError(NO_MODEL);
     const past = messages.filter((m) => m.role !== "error");
-    const next: Message[] = [...past, { role: "user", text, attachments }];
+    const next: Message[] = [...past, { role: "user", text, action, attachments }];
     const id = ++request.current;
+    const { signal } = (abort.current = new AbortController());
+    let written = "";
+    let timer = 0;
+    // each update measures the card and can set its glass moving, so they come at most this often
+    const onText = (soFar: string) => {
+      written = soFar;
+      timer ||= setTimeout(() => {
+        timer = 0;
+        setPartial(written.trim() && written);
+      }, 90);
+    };
     setMessages(next);
     setInput("");
     setAttachments([]);
     setBusy(true);
     try {
-      const reply = await active.generate(apiKey, model, next, effort);
+      const reply = await active.generate(apiKey, model, next, effort, { signal, onText });
       if (id !== request.current) return;
       if (!reply.trim()) throw new Error("The answer came back empty.");
       setMessages((m) => [...m, { role: "model", text: reply }]);
     } catch (e) {
       if (id !== request.current) return;
+      if (signal.aborted && written.trim()) return setMessages((m) => [...m, { role: "model", text: written }]);
       // back into the field, ahead of anything typed since: left in the chat, it would be sent again with every later one
-      setMessages([...past, { role: "error", text: errorText(e) || "The request failed." }]);
+      setMessages(signal.aborted ? past : [...past, { role: "error", text: errorText(e) || "The request failed." }]);
       setInput((typed) => [text, typed].filter(Boolean).join("\n"));
       setAttachments((added) => [...attachments, ...added]);
     } finally {
-      if (id === request.current) setBusy(false);
+      clearTimeout(timer);
+      timer = -1; // a piece that comes after the end sets no new one
+      if (id === request.current) {
+        setBusy(false);
+        setPartial("");
+      }
     }
+  }
+
+  function run(action: Action) {
+    textRef.current?.focus(); // the row picked goes away
+    // with nothing to work on, or no way to send yet, the prompt waits in the field for the user
+    if (busy || !model || !attachments.length) setInput(`${action.prompt}\n\n`);
+    else send(action.prompt, action.name);
+  }
+
+  // a snippet's word that is meant as a word; it stays one if it cannot be sent yet or comes back
+  function sendLiteral() {
+    textRef.current?.focus();
+    setLiteral(true);
+    send();
   }
 
   function pickProvider(id: string) {
@@ -468,7 +560,14 @@ function App() {
     }, showError);
   }
 
-  const back = view === "connect" && active ? "settings" : "chat";
+  const back = view === "action" ? "actions" : view === "server" ? "servers" : view === "servers" ? serversFrom : view === "actions" || (view === "connect" && active) ? "settings" : "chat";
+  const title = {
+    settings: "Settings",
+    actions: "Actions",
+    action: editing === NEW ? "New action" : "Edit action",
+    servers: "Dev servers",
+    server: servers.some((s) => s.id === server) ? "Edit dev server" : "New dev server",
+  }[view as string];
   const modelName = models.find((m) => m.name === model)?.displayName;
 
   return (
@@ -486,7 +585,7 @@ function App() {
       {!MAC && [0, 1, 2].map((i) => <div key={i} className="surface" />)}
       <div className="bar">
         <div className="row">
-          {view === "chat" || view === "model" ? (
+          {inChat(view) ? (
             <>
               <button
                 type="button"
@@ -520,7 +619,13 @@ function App() {
                 aria-label="Message"
                 value={input}
                 onFocus={() => view === "model" && models.length && show("chat")}
-                onChange={(e) => setInput(e.target.value)}
+                onChange={(e) => {
+                  keepPlace();
+                  const { value } = e.target;
+                  const pasted = (e.nativeEvent as InputEvent).inputType?.startsWith("insertFrom");
+                  setLiteral(value.startsWith("/") && input.startsWith("/") ? literal : !!pasted);
+                  setInput(value);
+                }}
                 onPaste={(e) => {
                   // text pastes as usual, also from apps that put a picture of it alongside
                   // (an image copied in a browser comes with HTML too, but that holds only the image)
@@ -530,11 +635,22 @@ function App() {
                   addFiles(e.clipboardData.files);
                 }}
                 onKeyDown={(e) => {
+                  if (menu && e.key === "ArrowDown" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                    e.preventDefault();
+                    contentRef.current?.querySelector<HTMLElement>(".option")?.focus();
+                  }
                   if (!isSubmit(e)) return;
                   e.preventDefault();
-                  send();
+                  if (menu) offered[0].run();
+                  else send();
                 }}
               />
+              {/* beside New chat, not in its place: a click that comes just too late must not clear the chat */}
+              {busy && (
+                <button type="button" className="icon-button stop" aria-label="Stop" title="Stop" onClick={stop}>
+                  <Icon name="stop" />
+                </button>
+              )}
               {messages.length > 0 && (
                 <button type="button" className="icon-button new" aria-label="New chat" title="New chat" onClick={newChat}>
                   <Icon name="new" />
@@ -554,7 +670,7 @@ function App() {
           ) : (
             <>
               {active && (
-                <button type="button" className="icon-button" aria-label="Back" title="Back" data-focus={view === "settings" || undefined} onClick={() => show(back)}>
+                <button type="button" className="icon-button" aria-label="Back" title="Back" data-focus={view === "settings" || (view === "servers" && !server) || undefined} onClick={() => show(back)}>
                   <Icon name="back" />
                 </button>
               )}
@@ -576,7 +692,7 @@ function App() {
                 />
               ) : (
                 <h1 className="title" key={view}>
-                  {view === "settings" ? "Settings" : active ? "AI connection" : "Connect an AI to start"}
+                  {title ?? (active ? "AI connection" : "Connect an AI to start")}
                 </h1>
               )}
             </>
@@ -586,19 +702,19 @@ function App() {
               type="button"
               className="icon-button"
               aria-label="Settings"
-              aria-expanded={view === "settings" || view === "connect"}
+              aria-expanded={inSettings(view)}
               title="Settings"
-              onClick={() => show(view === "settings" || view === "connect" ? "chat" : "settings")}
+              onClick={() => show(inSettings(view) ? "chat" : "settings")}
             >
               <Icon name="settings" />
             </button>
           )}
         </div>
-        {(view === "chat" || view === "model") && attachments.length > 0 && (
+        {inChat(view) && attachments.length > 0 && (
           <ul className="chips">
             {attachments.map((a, i) => (
               <li key={i} className="chip">
-                <span className="chip-name">{a.name}</span>
+                <Preview file={a} />
                 <button
                   type="button"
                   className="chip-remove"
@@ -614,49 +730,48 @@ function App() {
             ))}
           </ul>
         )}
+        <p className="sr-only" role="status">
+          {menu && `Return runs ${offered[0].name}. Commands: ${offered.length}. Down Arrow goes to the list.`}
+        </p>
       </div>
 
       <div className="body">
-        <div className="content" ref={contentRef}>
+        <div className="content" ref={contentRef} onWheel={stopRising} onPointerDown={stopRising} onKeyDown={stopRising}>
           {messages.length > 0 && (
-            <div className="view messages" hidden={view !== "chat"} role="log" aria-live="polite" aria-label="Conversation" tabIndex={0}>
-              {messages.map((m, i) => (
+            <div className="view messages" hidden={shown !== "chat"} role="log" aria-live="polite" aria-busy={!!partial} aria-label="Conversation" tabIndex={0}>
+              {/* in the place the finished reply takes, so that one is not drawn anew */}
+              {(partial ? [...messages, { role: "model", text: partial } as Message] : messages).map((m, i) => (
                 <div key={i} className={`message message-${m.role}`} role={m.role === "error" ? "alert" : undefined}>
                   {m.role !== "error" && <span className="sr-only">{m.role === "user" ? "You:" : "Astral:"}</span>}
                   {m.role === "model" ? (
-                    <Markdown
-                      remarkPlugins={[remarkGfm]}
-                      components={{
-                        a: ({ href, children }) => (
-                          <a
-                            href={href}
-                            onClick={(e) => {
-                              e.preventDefault();
-                              if (href) openUrl(href).catch(showError);
-                            }}
-                          >
-                            {children}
-                          </a>
-                        ),
-                      }}
-                    >
-                      {m.text}
-                    </Markdown>
+                    <Answer text={m.text} onError={showError} />
                   ) : (
-                    <p className="message-text">{m.text}</p>
+                    <p className="message-text">{m.action ?? m.text}</p>
                   )}
+                  {m.role === "model" && i < messages.length && <AnswerActions text={m.text} onError={showError} />}
                   {m.attachments && m.attachments.length > 0 && (
                     <ul className="message-files">
                       {m.attachments.map((a, j) => (
                         <li key={j} className="chip">
-                          <span className="chip-name">{a.name}</span>
+                          <Preview file={a} />
                         </li>
                       ))}
                     </ul>
                   )}
                 </div>
               ))}
-              {busy && <div className="message message-thinking">Thinking…</div>}
+              {busy && !partial && <div className="message message-thinking">Thinking…</div>}
+            </div>
+          )}
+
+          {menu && (
+            <div className="menu">
+              <List
+                label="Commands"
+                options={offered.map(({ id, name, note }, i) => ({ id, name, note, ...(!i && { picked: true, hint: "Return" }) }))}
+                onPick={(id) => offered.find((c) => c.id === id)!.run()}
+                onLeave={() => textRef.current?.focus()}
+              />
             </div>
           )}
 
@@ -742,6 +857,26 @@ function App() {
                 </select>
               </label>
               <div className="setting">
+                Actions
+                <button
+                  type="button"
+                  className="control"
+                  aria-label={`Actions: ${actions.length} saved`}
+                  onClick={() => {
+                    setEditing("");
+                    show("actions");
+                  }}
+                >
+                  {actions.length} saved
+                </button>
+              </div>
+              <div className="setting">
+                Dev servers
+                <button type="button" className="control" aria-label={`Dev servers: ${servers.length} saved`} onClick={() => openServers("settings")}>
+                  {servers.length} saved
+                </button>
+              </div>
+              <div className="setting">
                 Shortcut to show and hide
                 <button
                   type="button"
@@ -792,7 +927,45 @@ function App() {
               </label>
             </div>
           )}
-          {(view === "settings" || view === "connect") && notice && (
+          <ActionSettings
+            view={view}
+            actions={actions}
+            editing={editing}
+            onEdit={(id) => {
+              setEditing(id);
+              show("action");
+            }}
+            onChange={(list, id) => {
+              store.set("actions", JSON.stringify(list));
+              setActions(list);
+              setEditing(id);
+              show("actions");
+            }}
+          />
+          <ServerPanel
+            view={view}
+            servers={servers}
+            live={live}
+            editing={server}
+            onEdit={(id) => {
+              setServer(id);
+              show("server");
+            }}
+            onChange={(list, id) => {
+              store.set("servers", JSON.stringify(list));
+              setServers(list);
+              setServer(id);
+              show("servers");
+            }}
+            onPickFolder={() => {
+              picking.current = true;
+              return invoke<string | null>("pick_folder").finally(() => (picking.current = false));
+            }}
+            onLostFocus={() => rootRef.current?.querySelector<HTMLElement>(".icon-button")?.focus()} // Back
+            onAct={() => setNotice("")}
+            onError={showError}
+          />
+          {!inChat(view) && notice && (
             <p className="note note-error" role="alert">
               {notice}
             </p>

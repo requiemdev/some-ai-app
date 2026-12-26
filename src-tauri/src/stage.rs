@@ -14,8 +14,8 @@ use tauri_nspanel::objc2_app_kit::*;
 use tauri_nspanel::{NSPoint, NSRect, NSSize};
 
 pub const RESIZE: f64 = 0.45; // --resize in App.css
-const OPEN: f64 = 0.2;
-const CLOSE: f64 = 0.14;
+const OPEN: f64 = 0.4; // as the "shown" animation in App.tsx
+const CLOSE: f64 = 0.3; // `screenshot` in lib.rs waits for it
 const RADIUS: f64 = 28.0;
 // the host is taller than the window ever gets and hangs from its top edge, so resizing the window moves no shape
 const DEPTH: f64 = 900.0;

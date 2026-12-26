@@ -1,3 +1,5 @@
+import { sse } from "./sse";
+
 const BASE = "https://generativelanguage.googleapis.com/v1beta";
 
 export const SYSTEM = "You are Astral, a quick AI assistant.";
@@ -6,6 +8,7 @@ export type Attachment = { name: string; mimeType: string; data: string };
 export type Message = {
   role: "user" | "model" | "error";
   text: string;
+  action?: string; // the name of the saved action whose prompt the text is, shown in its place
   attachments?: Attachment[];
 };
 // "" leaves the level to the provider's default
@@ -15,17 +18,21 @@ export type Model = {
   displayName: string;
   supportedGenerationMethods?: string[];
 };
+export type Stream = {
+  signal: AbortSignal; // stops the answer
+  onText(soFar: string): void; // all of it up to now, not what was added
+};
 
 async function call(key: string, path: string, init?: RequestInit) {
   const res = await fetch(`${BASE}/${path}`, {
     ...init,
     headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
   });
-  const body = await res.json().catch(() => null);
   if (!res.ok) {
+    const body = await res.json().catch(() => null);
     throw new Error(body?.error?.message ?? `Gemini request failed (${res.status})`);
   }
-  return body;
+  return res;
 }
 
 // The API lists every model that can generate content; the picker offers only Gemini 3 and later, Flash and Pro.
@@ -41,7 +48,8 @@ export async function listModels(key: string): Promise<Model[]> {
   const models: Model[] = [];
   let pageToken = "";
   do {
-    const body = await call(key, `models?pageSize=1000&pageToken=${encodeURIComponent(pageToken)}`);
+    const res = await call(key, `models?pageSize=1000&pageToken=${encodeURIComponent(pageToken)}`);
+    const body = await res.json().catch(() => null);
     models.push(...(body?.models ?? []));
     pageToken = body?.nextPageToken ?? "";
   } while (pageToken);
@@ -90,20 +98,27 @@ if (import.meta.env.DEV) {
   console.assert(kept.join() === "gemini-3-pro-preview,gemini-3.1-flash-lite,gemini-10-flash", "isChatModel self-check failed", kept);
 }
 
-export async function generate(key: string, model: string, messages: Message[], effort: Effort): Promise<string> {
+export async function generate(key: string, model: string, messages: Message[], effort: Effort, { signal, onText }: Stream): Promise<string> {
   // model is the full resource name from listModels ("models/...")
-  const body = await call(key, `${model}:generateContent`, {
+  const res = await call(key, `${model}:streamGenerateContent?alt=sse`, {
     method: "POST",
+    signal,
     body: JSON.stringify({
       system_instruction: { parts: [{ text: SYSTEM }] },
       contents: toContents(messages),
       ...(effort && { generationConfig: { thinkingConfig: { thinkingLevel: effort } } }),
     }),
   });
-  const parts: { text?: string }[] | undefined = body?.candidates?.[0]?.content?.parts;
-  if (!parts) {
-    const reason = body?.promptFeedback?.blockReason ?? body?.candidates?.[0]?.finishReason;
-    throw new Error(reason ? `Gemini returned no answer (${reason})` : "Gemini returned no answer");
+  let text = "";
+  let reason = "";
+  for await (const chunk of sse(res)) {
+    if (chunk.error) throw new Error(chunk.error.message ?? "Gemini request failed");
+    const candidate = chunk.candidates?.[0];
+    reason = chunk.promptFeedback?.blockReason ?? candidate?.finishReason ?? reason;
+    const parts: { text?: string }[] = candidate?.content?.parts ?? [];
+    const more = parts.map((p) => p.text ?? "").join("");
+    if (more) onText((text += more));
   }
-  return parts.map((p) => p.text ?? "").join("");
+  if (!text) throw new Error(reason ? `Gemini returned no answer (${reason})` : "Gemini returned no answer");
+  return text;
 }

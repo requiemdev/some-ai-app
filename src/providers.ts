@@ -1,8 +1,9 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import * as gemini from "./gemini";
 import { SYSTEM } from "./gemini";
-import type { Effort, Message, Model } from "./gemini";
+import { sse } from "./sse";
+import type { Effort, Message, Model, Stream } from "./gemini";
 
 export type Provider = {
   label: string;
@@ -13,23 +14,26 @@ export type Provider = {
   // levels the effort setting offers; unset means low, medium and high
   efforts?: Effort[];
   listModels(key: string): Promise<Model[]>;
-  generate(key: string, model: string, messages: Message[], effort: Effort): Promise<string>;
+  generate(key: string, model: string, messages: Message[], effort: Effort, stream: Stream): Promise<string>;
 };
 
 const turns = (messages: Message[]) => messages.filter((m) => m.role !== "error");
-const dataUrl = (a: { mimeType: string; data: string }) => `data:${a.mimeType};base64,${a.data}`;
+export const dataUrl = (a: { mimeType: string; data: string }) => `data:${a.mimeType};base64,${a.data}`;
 
 // ---------- OpenAI API ----------
 
-async function openai(key: string, path: string, body?: unknown) {
+async function openai(key: string, path: string, body?: unknown, signal?: AbortSignal) {
   const res = await fetch(`https://api.openai.com/v1/${path}`, {
     method: body ? "POST" : "GET",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: body ? JSON.stringify(body) : undefined,
+    signal,
   });
-  const json = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(json?.error?.message ?? `OpenAI request failed (${res.status})`);
-  return json;
+  if (!res.ok) {
+    const json = await res.json().catch(() => null);
+    throw new Error(json?.error?.message ?? `OpenAI request failed (${res.status})`);
+  }
+  return res;
 }
 
 export function toOpenAIInput(messages: Message[]) {
@@ -105,15 +109,34 @@ function cli(name: "claude" | "codex", label: string, models: () => Promise<Mode
       // "default" leaves the model to the CLI's own config; offered only when there is no list to pick from
       return list.length ? list : [{ name: "default", displayName: "Default" }];
     },
-    generate: (_key, model, messages, effort) =>
-      invoke<string>("cli_ask", {
+    generate(_key, model, messages, effort, { signal, onText }) {
+      const id = crypto.randomUUID();
+      const stop = () => invoke("cli_stop", { id }).catch(console.error);
+      let text = "";
+      // An empty piece comes first, once Rust knows the id: a stop sent before that may have overtaken the question, so it goes again.
+      const pieces = new Channel<string>((piece) => {
+        if (signal.aborted) stop();
+        else if (piece) onText((text += piece));
+      });
+      const answer = invoke<string>("cli_ask", {
+        id,
         cli: name,
         model,
         effort,
         // shortcut: the CLIs keep their own system prompt, so ours leads the prompt; move to their system-prompt flags if they ignore it
         prompt: `${SYSTEM}\n\n${toTranscript(messages)}`,
         images: turns(messages).flatMap((m) => m.attachments ?? []),
-      }),
+        pieces,
+      });
+      // like a fetch, it is over for the caller as soon as it is stopped
+      const stopped = new Promise<never>((_, reject) => {
+        signal.addEventListener("abort", () => {
+          stop();
+          reject(signal.reason);
+        });
+      });
+      return Promise.race([answer, stopped]);
+    },
   };
 }
 
@@ -149,14 +172,20 @@ export const providers: Record<string, Provider> = {
       for await (const m of claude(key).models.list()) models.push({ name: m.id, displayName: m.display_name });
       return models;
     },
-    async generate(key, model, messages, effort) {
-      const res = await claude(key).messages.create({
-        model,
-        max_tokens: 16000,
-        system: SYSTEM,
-        messages: toClaudeMessages(messages),
-        ...(effort && { output_config: { effort } }),
-      });
+    async generate(key, model, messages, effort, { signal, onText }) {
+      const stream = claude(key).messages.stream(
+        {
+          model,
+          max_tokens: 16000,
+          system: SYSTEM,
+          messages: toClaudeMessages(messages),
+          ...(effort && { output_config: { effort } }),
+        },
+        { signal },
+      );
+      let text = "";
+      stream.on("text", (more) => onText((text += more)));
+      const res = await stream.finalMessage();
       if (res.stop_reason === "refusal") throw new Error("Claude declined to answer");
       return res.content.map((b) => (b.type === "text" ? b.text : "")).join("");
     },
@@ -165,7 +194,8 @@ export const providers: Record<string, Provider> = {
     label: "OpenAI API",
     keyHint: "OpenAI API key",
     async listModels(key) {
-      const body = await openai(key, "models");
+      const res = await openai(key, "models");
+      const body = await res.json().catch(() => null);
       const data: { id: string; created: number }[] = body?.data ?? [];
       // /models also lists embedding, audio and image models, which cannot chat
       return data
@@ -173,18 +203,33 @@ export const providers: Record<string, Provider> = {
         .sort((a, b) => b.created - a.created)
         .map((m) => ({ name: m.id, displayName: m.id }));
     },
-    async generate(key, model, messages, effort) {
-      const body = await openai(key, "responses", {
+    async generate(key, model, messages, effort, { signal, onText }) {
+      const body = {
         model,
         instructions: SYSTEM,
         input: toOpenAIInput(messages),
+        stream: true,
         ...(effort && { reasoning: { effort } }),
-      });
-      const parts: { text?: string; refusal?: string }[] = (body?.output ?? []).flatMap(
-        (item: { type: string; content?: unknown[] }) => (item.type === "message" ? (item.content ?? []) : []),
-      );
-      if (!parts.length) throw new Error("OpenAI returned no answer");
-      return parts.map((p) => p.text ?? p.refusal ?? "").join("");
+      };
+      let text = "";
+      for await (const event of sse(await openai(key, "responses", body, signal))) {
+        switch (event.type) {
+          case "response.output_text.delta":
+          case "response.refusal.delta":
+            onText((text += event.delta));
+            break;
+          case "error": // documented flat, but reported to come nested as well
+          case "response.failed":
+            throw new Error((event.response?.error ?? event.error ?? event).message ?? "OpenAI request failed");
+          case "response.incomplete": // at the output limit, say: what there is of it is still the answer
+          case "response.completed": {
+            const reason = event.response?.incomplete_details?.reason;
+            if (!text) throw new Error(reason ? `OpenAI returned no answer (${reason})` : "OpenAI returned no answer");
+            return text;
+          }
+        }
+      }
+      throw new Error("The answer from OpenAI broke off.");
     },
   },
   gemini: { label: "Gemini API", keyHint: "Gemini API key", listModels: gemini.listModels, generate: gemini.generate },
